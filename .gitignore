@@ -1,0 +1,15 @@
+node_modules/
+dist/
+.env
+.env.local
+*.local
+
+.vercel
+.claude/*
+!.claude/rules/
+
+# stable-items.mjs の中間データ（Teamcraft の名前 9.7MB、指標、CSV）
+tools/.cache/
+
+# アプリ外バッチのローカル出力。外部サービス由来のデータを置くので公開しない
+tools/.out/

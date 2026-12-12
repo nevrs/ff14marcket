@@ -1,0 +1,6 @@
+{
+  "rewrites": [
+    { "source": "/api/marketshare", "destination": "https://api.saddlebagexchange.com/api/ffxivmarketshare" },
+    { "source": "/(.*)", "destination": "/index.html" }
+  ]
+}
