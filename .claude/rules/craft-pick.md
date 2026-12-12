@@ -9,6 +9,8 @@ paths:
   - "src/components/SteadyPickPanel.tsx"
   - "src/utils/steadyPick.ts"
   - "src/utils/steadyPick.test.mjs"
+  - "src/services/steadySnapshot.ts"
+  - ".github/workflows/steady-data.yml"
 ---
 
 # 製作おすすめ（取引高 × 製作益）
@@ -57,8 +59,14 @@ paths:
   （売れた日数・買い手・価格の揃い・直近の崩れ）。並びは月の儲け（市場全体の額。自分の取り分ではない）。
   **売れ行きは `world` 階層のものだけ数える**（DC・地域の値に落ちた品は通さない）。
   **7日の窓で「継続需要」と判断しないこと**（ハイランドブーツは30日のうち5日・3日間に集中だった。DESIGN.md）。
-  取得は重い（価格約100本 + 素材 + 履歴約40本）ので「探す」ボタンだけ。`fetchHomeWorldPrices` は3本並列。
+  取得は重い（価格約100本 + 素材 + 履歴約40本）ので「自分で最新を取得」ボタンだけ。`fetchHomeWorldPrices` は3本並列。
   判定値は `RULES` が正本で、`tools/steady-premium.mjs` も同じ関数を呼ぶ。検査: `node src/utils/steadyPick.test.mjs`
+- **共有データ（「共有データで見る」）は GitHub Actions が毎日つくる。** 同じ判定を `RULES` を掛ける**前**まで回した行を
+  `data` ブランチの `steady-<ワールド>.json` に置き、アプリは `services/steadySnapshot.ts` で読む（自動では読まない。
+  App は全タブを常時マウントする）。**形が違えば全体を捨てる**（`parseSnapshot`。部分的に読むと利益が NaN の行が出る）。
+  素材の価格はホームワールドの DC のもので、画面の取得範囲の設定は効かない。書き出す側は `checkSnapshot` で欠けた日を止める
+  （前日のファイルを残す）。形を変えるときは `SNAPSHOT_VERSION` を上げる（古い版の端末は読まずに「形が違う」と出す）。
+  経緯は DESIGN.md「共有データ」
 - **「自分の儲け/日」は仮定込みの目安。** 手数料5%（`SALE_TAX`）を引き、販売数に取り分（画面で入力、
   初期値10%）を掛ける。取り分は実測ではない。既定の並びはこの列（取り分は全行同じなので、日次利益順との
   差は手数料ぶんだけ）。

@@ -4,6 +4,7 @@
 //
 //   node tools/steady-premium.mjs [ワールド名]            # 既定: Ramuh
 //   node tools/steady-premium.mjs --top 40 --min-price 3000 Ramuh
+//   node tools/steady-premium.mjs --snapshot-dir out Ramuh      # 共有データ（steady-Ramuh.json）を書く
 //   node tools/steady-premium.mjs --selftest
 //
 // 動機: ハイランドブーツ（アイテムレベル1・原価約5,000G・売値約43,000G）のように、**性能ではなく
@@ -21,12 +22,18 @@
 // 原価はホームの DC の素材の実勢。HQ の行は、レシピLvが `--eye-lv` 以下なら匠の早業で
 // 品質を最大にできるので NQ 素材で見る（それより上は HQ 素材）。
 // aggregated は 200 でも一部を `failedItems` で返すので、その分は取り直す（実測 2026-12-12）。
+//
+// 共有データ（`--snapshot-dir`）: GitHub Actions（.github/workflows/steady-data.yml）が毎日これを回し、
+// **`RULES` を掛ける前**の行（1段目を通った品の約定指標と原価）を `data` ブランチへ置く。アプリは
+// それを読んで閾値だけ端末側で掛ける（`src/services/steadySnapshot.ts`）。**書く前に検査し（`checkSnapshot`）、
+// 取得が欠けた日の出力で前日の良いデータを上書きしない。**
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { loadRecipes } from './craftable-share.mjs'
-import { SALE_TAX } from '../src/utils/craftPick.ts'
-import { analyze, rejectReason, costFor, RULES, SCREEN, DAY } from '../src/utils/steadyPick.ts'
+import {
+  analyze, evaluateRow, costsOf, parseSnapshot, RULES, SCREEN, DAY, SNAPSHOT_VERSION,
+} from '../src/utils/steadyPick.ts'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const CACHE_DIR = join(HERE, '.cache')
@@ -60,8 +67,8 @@ function cached(name, produce) {
   return produce().then((d) => (writeFileSync(path, JSON.stringify(d)), d))
 }
 
-/** aggregated を取る。`failedItems` は取り直す（最大 `passes` 回） */
-async function fetchAggregated(scope, ids, marketable, passes = 5) {
+/** aggregated を取る。`failedItems` は取り直す（最大 `passes` 回）。取り直しても取れなかった品は `failed` に入れる */
+async function fetchAggregated(scope, ids, marketable, passes = 5, failed = new Set()) {
   const out = new Map()
   let todo = [...new Set(ids)].filter((id) => marketable.has(id))
   for (let pass = 1; pass <= passes && todo.length; pass++) {
@@ -75,6 +82,7 @@ async function fetchAggregated(scope, ids, marketable, passes = 5) {
     todo = miss
     if (todo.length) await sleep(1500)
   }
+  for (const id of todo) failed.add(id)
   return out
 }
 
@@ -122,98 +130,151 @@ async function dcOf(world) {
   return dc
 }
 
-// ── 実行 ─────────────────────────────────────────────────────────────────
+// ── 収集（判定の前まで）──────────────────────────────────────────────────────
 
-const fmt = (n) => (Number.isFinite(n) ? Math.round(n).toLocaleString() : '—')
+const round = (x, digits) => Math.round(x * 10 ** digits) / 10 ** digits
 
-async function main(argv) {
-  const opt = { top: 30, ...SCREEN, eyeLv: 90, days: 30 }
-  let world = 'Ramuh'
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i]
-    if (a === '--top') opt.top = Number(argv[++i])
-    else if (a === '--min-price') opt.minPrice = Number(argv[++i])
-    else if (a === '--max-velocity') opt.maxVelocity = Number(argv[++i])
-    else if (a === '--min-velocity') opt.minVelocity = Number(argv[++i])
-    else if (a === '--eye-lv') opt.eyeLv = Number(argv[++i])
-    else if (!a.startsWith('-')) world = a
-  }
+/** 指標の丸め。共有データの大きさを抑える（値段は整数、比率は4桁、原価は小数2桁） */
+const roundMetrics = (m) => ({
+  units: m.units, trades: m.trades, median: Math.round(m.median), p10: Math.round(m.p10),
+  spread: round(m.spread, 4), activeDays: m.activeDays,
+  drift: m.drift === null ? null : round(m.drift, 4),
+  buyers: m.buyers, topShare: round(m.topShare, 4),
+})
 
-  const [recipes, names, ilvls, marketableList, dc] = await Promise.all([
-    loadRecipes(),
-    cached('teamcraft-names.json', () => getJson(`${DATA}/items.json`)),
-    cached('teamcraft-ilvls.json', () => getJson(`${DATA}/ilvls.json`)),
-    getJson(`${BASE}/marketable`),
-    dcOf(world),
-  ])
+/**
+ * 1ワールドぶんを集める。**`RULES` は掛けない**（閾値は画面で動かせるので、掛ける前の行を返す）。
+ * 画面（SteadyPickPanel）と同じ手順: 先頭のレシピ → 職人の品だけ → ホームの板で足切り → 素材 → 約定履歴 30日。
+ * 返す `snapshot` は共有データそのもの（`parseSnapshot` を通る形）。
+ */
+export async function collect(world, opt = {}, log = console.error) {
+  const { minVelocity, maxVelocity, minPrice } = { ...SCREEN, ...opt }
+  const days = opt.days ?? 30
+  const [recipes, marketableList, dc] = await Promise.all([loadRecipes(), getJson(`${BASE}/marketable`), dcOf(world)])
   const marketable = new Set(marketableList)
-  const first = new Map() // アプリと同じく、同じ完成品の先頭のレシピ
+
+  // アプリと同じく「同じ完成品の先頭のレシピ」を採ってから職人の品だけに絞る
+  // （職で絞ってから先頭を採ると、先頭が職人でない完成品で別のレシピを拾ってしまう）
+  const index = new Map()
   const usedAsIngredient = new Map()
   for (const r of recipes) {
-    if (r.job < 8 || r.job > 15) continue
-    if (!first.has(r.result)) first.set(r.result, r)
-    for (const i of r.ingredients) usedAsIngredient.set(i.id, (usedAsIngredient.get(i.id) ?? 0) + 1)
+    const hit = index.get(r.result)
+    if (hit) hit.count++
+    else index.set(r.result, { recipe: r, count: 1 })
+    if (r.job >= 8 && r.job <= 15) for (const i of r.ingredients) usedAsIngredient.set(i.id, (usedAsIngredient.get(i.id) ?? 0) + 1)
   }
-  console.error(`${world}（素材は ${dc}）: 製作品 ${first.size} 件`)
+  const targets = [...index].filter(([, v]) => v.recipe.job >= 8 && v.recipe.job <= 15)
+  log(`${world}（素材は ${dc}）: 製作品 ${targets.length} 件`)
 
   // 1段目: ホームの板（world 階層）で、売値が高く売れ行きが多すぎない品だけ残す
-  const home = await fetchAggregated(world, [...first.keys()], marketable)
-  const screened = []
-  for (const [id, r] of home) {
-    const quals = ['nq', 'hq'].filter((q) => {
-      const v = r[q]?.dailySaleVelocity?.world?.quantity ?? 0
-      const p = r[q]?.averageSalePrice?.world?.price ?? 0
-      return v >= opt.minVelocity && v <= opt.maxVelocity && p >= opt.minPrice
+  const failedHome = new Set()
+  const home = await fetchAggregated(world, targets.map(([id]) => id), marketable, 5, failedHome)
+  const screened = targets.filter(([id]) => {
+    const r = home.get(id)
+    return ['nq', 'hq'].some((q) => {
+      const v = r?.[q]?.dailySaleVelocity?.world?.quantity ?? 0
+      const p = r?.[q]?.averageSalePrice?.world?.price ?? 0
+      return v >= minVelocity && v <= maxVelocity && p >= minPrice
     })
-    if (quals.length) screened.push(id)
-  }
-  console.error(`1段目で ${screened.length} 件に絞った`)
+  })
+  log(`1段目で ${screened.length} 件に絞った`)
 
   // 素材。価格が空で返る品は `failedItems` に入らないことがあるので、空のものだけ取り直す
-  const matIds = [...new Set(screened.flatMap((id) => first.get(id).ingredients.map((i) => i.id)))]
-  const matRaw = await fetchAggregated(dc, matIds, marketable)
+  const matIds = [...new Set(screened.flatMap(([, v]) => v.recipe.ingredients.map((i) => i.id)))]
+  const failedMat = new Set()
+  const matRaw = await fetchAggregated(dc, matIds, marketable, 5, failedMat)
   for (let k = 0; k < 2; k++) {
     const empty = matIds.filter((id) => marketable.has(id) && !avgPrice(matRaw.get(id)))
     if (!empty.length) break
     await sleep(3000)
-    for (const [id, r] of await fetchAggregated(dc, empty, marketable)) matRaw.set(id, r)
+    for (const [id, r] of await fetchAggregated(dc, empty, marketable, 5, failedMat)) matRaw.set(id, r)
   }
   const mats = new Map([...matRaw].map(([id, r]) => [id, toMat(r)]))
+  const hasPrice = (id) => !!(mats.get(id)?.averagePrice || mats.get(id)?.minPrice)
 
   // 2段目: 約定履歴（ホーム・直近 `days` 日）
-  const hist = await fetchHistories(world, screened, opt.days)
-  const now = Math.floor(Date.now() / 1000)
+  const hist = await fetchHistories(world, screened.map(([id]) => id), days)
+  const at = Math.floor(Date.now() / 1000)
 
-  const dropped = {}
+  let noCost = 0
+  let noHistory = 0
   const rows = []
-  for (const id of screened) {
-    const recipe = first.get(id)
-    if (recipe.ingredients.some((i) => !(mats.get(i.id)?.averagePrice || mats.get(i.id)?.minPrice))) {
-      dropped.noCost = (dropped.noCost ?? 0) + 1
-      continue
-    }
+  for (const [id, { recipe, count }] of screened) {
+    const entries = hist.get(id)
+    if (!entries) { noHistory++; continue }
+    if (recipe.ingredients.some((i) => !hasPrice(i.id))) { noCost++; continue }
+    const { costNQ, costHQ } = costsOf(recipe, mats)
     for (const quality of ['NQ', 'HQ']) {
-      const es = (hist.get(id) ?? []).filter((e) => e.hq === (quality === 'HQ'))
-      const m = analyze(es, { now, days: opt.days })
-      if (!m || m.median < opt.minPrice) continue
-      const cost = costFor(recipe, mats, quality, opt.eyeLv)
-      const profit = m.median * (1 - SALE_TAX) - cost
-      const why = rejectReason(m, profit)
-      if (why) { dropped[why] = (dropped[why] ?? 0) + 1; continue }
-      const il = ilvls[id]
-      const used = usedAsIngredient.get(id) ?? 0
+      const m = analyze(entries.filter((e) => e.hq === (quality === 'HQ')), { now: at, days })
+      if (!m || m.median < minPrice) continue
       rows.push({
-        id, name: names[id]?.ja ?? `ID:${id}`, quality, job: recipe.job, lv: recipe.lvl, il, used,
-        cosmetic: il !== undefined && il <= COSMETIC_MAX_ILVL && used === 0,
-        median: m.median, p10: m.p10, cost: Math.round(cost), profit: Math.round(profit),
-        units: m.units, buyers: m.buyers, topShare: m.topShare, activeDays: m.activeDays, drift: m.drift,
-        monthProfit: Math.round(profit * m.units),
+        id, quality, job: recipe.job, lvl: recipe.lvl ?? 0,
+        costNQ: round(costNQ, 2), costHQ: round(costHQ, 2), other: count > 1, m: roundMetrics(m),
       })
     }
   }
+  const snapshot = {
+    v: SNAPSHOT_VERSION, world, dc, at, recipes: targets.length, screened: screened.length,
+    noCost, noHistory, failed: failedHome.size + [...failedMat].filter((id) => !hasPrice(id)).length, rows,
+  }
+  return { snapshot, usedAsIngredient }
+}
+
+// ── 共有データの検査 ─────────────────────────────────────────────────────
+
+// 取得が欠けた日（Universalis の不調など）の出力で、前日の良いデータを上書きしないための足切り。
+// 実測 2026-12-12 / Ramuh: 製作品 11,342 → 1段目 393 → 約600行。2割を下回れば取得が壊れている
+export const GUARD = {
+  minScreened: 100, // 1段目を通った品
+  minRows: 50, // 判定前の行（品質別）
+  maxNoHistoryShare: 0.2, // 約定履歴が取れなかった品 ÷ 1段目を通った品
+  maxNoCostShare: 0.3, // 素材の価格が取れない品 ÷ 1段目を通った品
+  maxFailedShare: 0.05, // 取り直しても取れなかった品 ÷ 製作品
+}
+
+/** 書いてよくない理由の一覧。空なら書いてよい */
+export function checkSnapshot(s, guard = GUARD) {
+  const why = []
+  if (s.screened < guard.minScreened) why.push(`1段目を通った品が少ない（${s.screened} < ${guard.minScreened}）`)
+  if (s.rows.length < guard.minRows) why.push(`行が少ない（${s.rows.length} < ${guard.minRows}）`)
+  if (s.noHistory > s.screened * guard.maxNoHistoryShare) why.push(`約定履歴が取れなかった品が多い（${s.noHistory} / ${s.screened}）`)
+  if (s.noCost > s.screened * guard.maxNoCostShare) why.push(`素材の価格が取れない品が多い（${s.noCost} / ${s.screened}）`)
+  if (s.failed > s.recipes * guard.maxFailedShare) why.push(`価格が取れなかった品が多い（${s.failed} / ${s.recipes}）`)
+  try {
+    parseSnapshot(JSON.parse(JSON.stringify(s))) // アプリが読めない形なら配らない
+  } catch (e) {
+    why.push(e.message)
+  }
+  return why
+}
+
+// ── 実行 ─────────────────────────────────────────────────────────────────
+
+const fmt = (n) => (Number.isFinite(n) ? Math.round(n).toLocaleString() : '—')
+
+async function printTable(snapshot, usedAsIngredient, opt) {
+  const [names, ilvls] = await Promise.all([
+    cached('teamcraft-names.json', () => getJson(`${DATA}/items.json`)),
+    cached('teamcraft-ilvls.json', () => getJson(`${DATA}/ilvls.json`)),
+  ])
+  const dropped = {}
+  const rows = []
+  for (const r of snapshot.rows) {
+    const { cost, profit, why } = evaluateRow(r, RULES, opt.eyeLv)
+    if (why) { dropped[why] = (dropped[why] ?? 0) + 1; continue }
+    const il = ilvls[r.id]
+    const used = usedAsIngredient.get(r.id) ?? 0
+    rows.push({
+      id: r.id, name: names[r.id]?.ja ?? `ID:${r.id}`, quality: r.quality, job: r.job, lv: r.lvl, il, used,
+      cosmetic: il !== undefined && il <= COSMETIC_MAX_ILVL && used === 0,
+      median: r.m.median, p10: r.m.p10, cost: Math.round(cost), profit: Math.round(profit),
+      units: r.m.units, buyers: r.m.buyers, topShare: r.m.topShare, activeDays: r.m.activeDays, drift: r.m.drift,
+      monthProfit: Math.round(profit * r.m.units),
+    })
+  }
   rows.sort((a, b) => b.monthProfit - a.monthProfit)
 
-  console.log(`■ ${world} 直近${opt.days}日 / 通った ${rows.length} 行 / 落とした理由: ${JSON.stringify(dropped)}`)
+  console.log(`■ ${snapshot.world} 直近${opt.days}日 / 通った ${rows.length} 行 / 落とした理由: ${JSON.stringify(dropped)}`)
   console.log('  ★=見た目候補（IL≤' + COSMETIC_MAX_ILVL + ' かつ素材にならない。推定）')
   console.log('  品名                         質  職/Lv  IL  素材用途  中央値   下位10%  原価    利益   個数  買い手 最大%  売れた日 直近/30日')
   for (const r of rows.slice(0, opt.top)) {
@@ -226,14 +287,82 @@ async function main(argv) {
     )
   }
   mkdirSync(OUT_DIR, { recursive: true })
-  writeFileSync(join(OUT_DIR, `steady-premium-${world}.json`), JSON.stringify({ at: now, opt, rules: RULES, dropped, rows }, null, 1))
+  writeFileSync(
+    join(OUT_DIR, `steady-premium-${snapshot.world}.json`),
+    JSON.stringify({ at: snapshot.at, opt, rules: RULES, dropped, rows }, null, 1)
+  )
+}
+
+async function main(argv) {
+  const opt = { top: 30, ...SCREEN, eyeLv: 90, days: 30 }
+  const worlds = []
+  let snapshotDir = null
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i]
+    if (a === '--top') opt.top = Number(argv[++i])
+    else if (a === '--min-price') opt.minPrice = Number(argv[++i])
+    else if (a === '--max-velocity') opt.maxVelocity = Number(argv[++i])
+    else if (a === '--min-velocity') opt.minVelocity = Number(argv[++i])
+    else if (a === '--eye-lv') opt.eyeLv = Number(argv[++i])
+    else if (a === '--snapshot-dir') snapshotDir = argv[++i]
+    else if (!a.startsWith('-')) worlds.push(a)
+  }
+  if (!worlds.length) worlds.push('Ramuh')
+  // 共有データを書くときは表を出さない（名前の取得も要らない）。`--top` を明示したときだけ出す
+  if (snapshotDir && !argv.includes('--top')) opt.top = 0
+  // 共有データは既定の足切りで集める。変えると、アプリ側が前提にしている母集団と食い違う
+  if (snapshotDir && ['--min-price', '--max-velocity', '--min-velocity'].some((f) => argv.includes(f))) {
+    throw new Error('--snapshot-dir と足切りの指定（--min-price 等）は併用できません（共有データの母集団が変わります）')
+  }
+
+  let bad = 0
+  for (const world of worlds) {
+    const { snapshot, usedAsIngredient } = await collect(world, opt)
+    console.error(
+      `${world}: 行 ${snapshot.rows.length} / 1段目 ${snapshot.screened} / 素材なし ${snapshot.noCost} / ` +
+      `履歴なし ${snapshot.noHistory} / 価格失敗 ${snapshot.failed}`
+    )
+    if (opt.top > 0) await printTable(snapshot, usedAsIngredient, opt)
+    if (!snapshotDir) continue
+    const why = checkSnapshot(snapshot)
+    if (why.length) {
+      bad++
+      console.error(`✗ ${world}: 共有データを書きません\n  - ${why.join('\n  - ')}`)
+      continue
+    }
+    mkdirSync(snapshotDir, { recursive: true })
+    const path = join(snapshotDir, `steady-${world}.json`)
+    writeFileSync(path, JSON.stringify(snapshot))
+    console.error(`✓ ${path}（${Math.round(JSON.stringify(snapshot).length / 1024)} KB）`)
+  }
+  if (bad) process.exitCode = 1 // 1ワールドでも欠ければ失敗にする（CI が公開を止める）
 }
 
 // ── 自己検査 ─────────────────────────────────────────────────────────────
-// 判定ロジックの検査は src/utils/steadyPick.test.mjs が持つ（ここには写さない）
+// 判定ロジックの検査は src/utils/steadyPick.test.mjs が持つ（ここには写さない）。
+// ここで検査するのは、共有データを書いてよいかの足切りだけ
+
+async function selftest() {
+  await import('../src/utils/steadyPick.test.mjs')
+  const assert = (await import('node:assert/strict')).default
+  const m = { units: 12, trades: 12, median: 5000, p10: 4900, spread: 0.98, activeDays: 12, drift: 1, buyers: 12, topShare: 0.1 }
+  const rows = Array.from({ length: 60 }, (_, i) => ({ id: i + 1, quality: 'HQ', job: 9, lvl: 80, costNQ: 100, costHQ: 200, other: false, m }))
+  const ok = { v: SNAPSHOT_VERSION, world: 'Ramuh', dc: 'Mana', at: 1_700_000_000, recipes: 11000, screened: 400, noCost: 3, noHistory: 2, failed: 4, rows }
+  assert.deepEqual(checkSnapshot(ok), [], '正常な出力は書いてよい')
+  assert.equal(checkSnapshot({ ...ok, screened: 20 }).length, 1, '1段目が少なければ止める')
+  assert.equal(checkSnapshot({ ...ok, rows: rows.slice(0, 10) }).length, 1, '行が少なければ止める')
+  assert.equal(checkSnapshot({ ...ok, noHistory: 200 }).length, 1, '履歴が取れていなければ止める')
+  assert.equal(checkSnapshot({ ...ok, noCost: 300 }).length, 1, '素材の価格が取れていなければ止める')
+  assert.equal(checkSnapshot({ ...ok, failed: 900 }).length, 1, '価格の取得失敗が多ければ止める')
+  assert.ok(checkSnapshot({ ...ok, rows: [{ ...rows[0], quality: 'XX' }, ...rows] }).length >= 1, 'アプリが読めない形は配らない')
+  // 丸めても検査を通る（共有データの形のまま）
+  assert.deepEqual(roundMetrics({ ...m, median: 5000.4, spread: 0.123456, drift: null, topShare: 1 / 3 }).drift, null)
+  assert.equal(roundMetrics({ ...m, spread: 0.123456 }).spread, 0.1235)
+  console.log('ok (steady-premium)')
+}
 
 if (process.argv.includes('--selftest')) {
-  await import('../src/utils/steadyPick.test.mjs')
+  await selftest()
 } else if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   await main(process.argv.slice(2))
 }

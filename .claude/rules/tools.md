@@ -61,4 +61,10 @@ paths:
   実測 2026-12-12: 候補152品のうち Ramuh の値だったのは7品）。aggregated は 200 でも `failedItems` を返すので取り直す。
   素材は価格が空で返ることがあり（`failedItems` に入らない）、空のものだけ取り直す。
   HQ の行はレシピLvが `--eye-lv`（既定90）以下なら匠の早業で品質が最大になるので NQ 素材で見る。
-  判定値は `RULES` が正本。出力は `tools/.out/steady-premium-<world>.json`（gitignore 済み）
+  判定値は `RULES` が正本。出力は `tools/.out/steady-premium-<world>.json`（gitignore 済み）。
+  **`--snapshot-dir <dir>` で共有データ（`steady-<ワールド>.json`）を書く**（GitHub Actions が毎日回す。
+  `.github/workflows/steady-data.yml`）。`RULES` を掛ける前の行で、`collect()` が画面（SteadyPickPanel）と同じ手順
+  （先頭のレシピ → 職人の品だけ → ホームの板で足切り → 素材 → 約定履歴30日）を踏む。書く前に `checkSnapshot` が
+  取得の欠けを検査し、通らなければ書かずに exit 1（前日のファイルを上書きしない）。
+  共有データの足切りは既定のままで、`--min-price` 等との併用は拒否する（アプリが前提にする母集団が変わる）。
+  **タイムアウトや取得の失敗で履歴が欠ける日がある**ので、検査の閾値（`GUARD`）は実測（Ramuh: 1段目 393）の約4分の1に置いてある

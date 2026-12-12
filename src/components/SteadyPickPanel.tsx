@@ -1,16 +1,17 @@
 import { useMemo, useState } from 'react'
-import type { ItemsMap, Quality, Recipe, UniversalisItem } from '../types'
+import type { ItemsMap, Quality, UniversalisItem } from '../types'
 import { getHomeWorld } from '../services/marketshare'
+import { fetchSteadySnapshot, SnapshotMissing } from '../services/steadySnapshot'
 import {
   fetchHomeWorldPrices, fetchHomeWorldHistories, refetchUnpriced, getScope,
 } from '../services/universalis'
 import { fetchRecipes, indexRecipesByResult } from '../hooks/useRecipes'
 import { SALE_TAX } from '../utils/craftPick'
 import {
-  analyze, rejectReason, screenQuality, RULES, SCREEN,
-  type Rules, type RejectReason, type SteadyMetrics,
+  analyze, evaluateRow, costsOf, screenQuality, RULES, SCREEN, SNAPSHOT_STALE_SEC,
+  type Rules, type RejectReason, type SteadyRow,
 } from '../utils/steadyPick'
-import { formatGil, calculateCraftCost } from '../utils/calculations'
+import { formatGil } from '../utils/calculations'
 import { formatAge } from '../utils/freshness'
 import { Spinner } from './Spinner'
 import { HelpMark } from './HelpMark'
@@ -25,23 +26,18 @@ import { HelpMark } from './HelpMark'
 //         1人の大量買いに支えられた売れ行きを外す。
 // 並びは月の儲け（1個利益 × 30日の販売個数）。**自分の取り分ではなく市場全体の額**。
 //
-// 重い取得（aggregated 約100本 + 素材 + 履歴約40本）なので、ボタンで取りに行く。自動取得しないこと。
+// 取得は2通り。どちらも自動では取りに行かない（App は全タブを常時マウントするので、起動のたびに叩くことになる）。
+//   - 共有データ: 毎日 GitHub Actions が同じ判定を回して置いたファイル（tools/steady-premium.mjs）。数十KBで、即座に出る。
+//     **`RULES` を掛ける前**の行なので、閾値と匠の早業の入力は端末側で効く。複数の端末が同じ結果を見る。
+//   - 自分で取得: 画面で同じ手順を回す。重い（aggregated 約100本 + 素材 + 履歴約40本・数分）が、今の板の値で見られる。
 
 const JOBS: Record<number, string> = {
   8: '木工', 9: '鍛冶', 10: '甲冑', 11: '彫金', 12: '革', 13: '裁縫', 14: '錬金', 15: '調理',
 }
 const DEFAULT_EYE_LV = 90 // Lv100 のクラフターが匠の早業を使える最大のレシピLv
 
-interface Candidate {
-  itemId: number
+interface Candidate extends SteadyRow {
   name: string
-  quality: Quality
-  job: number
-  lvl: number
-  costNQ: number // NQ 素材での原価（1個あたり）
-  costHQ: number // HQ 素材での原価
-  m: SteadyMetrics
-  otherRecipes: boolean
 }
 
 interface Result {
@@ -52,8 +48,9 @@ interface Result {
   noHistory: number // 履歴が取れなかった品
   failed: number // 取り直しても価格が取れなかった品（ホームの板 + 素材）
   world: string
-  scope: string
-  at: number
+  scope: string // 素材の価格の範囲
+  at: number // 取得した時刻（ミリ秒）
+  source: 'shared' | 'live'
 }
 
 type SortKey = 'name' | 'month' | 'profit' | 'sell' | 'cost' | 'units' | 'buyers' | 'top' | 'days' | 'drift'
@@ -135,6 +132,34 @@ export function SteadyPickPanel({ items, onNavigateToCraft }: Props) {
   const running = phase !== null
   const nameOf = (id: number) => items?.[id]?.ja || items?.[id]?.en || `ID:${id}`
 
+  async function handleShared() {
+    const world = getHomeWorld()
+    if (!world) {
+      setError('設定タブでホームワールドを選んでください（売れ行きはホームワールドの約定で見ます）')
+      return
+    }
+    setError(null)
+    setResult(null)
+    setShowAll(false)
+    try {
+      setPhase('共有データを取得中…')
+      const snap = await fetchSteadySnapshot(world)
+      setResult({
+        candidates: snap.rows.map((r) => ({ ...r, name: nameOf(r.id) })),
+        recipesTotal: snap.recipes, screened: snap.screened, noCost: snap.noCost, noHistory: snap.noHistory,
+        failed: snap.failed, world: snap.world, scope: snap.dc, at: snap.at * 1000, source: 'shared',
+      })
+    } catch (err) {
+      setError(
+        err instanceof SnapshotMissing
+          ? `${err.message}。「自分で最新を取得」なら、この端末で同じ判定を回せます（数分かかります）`
+          : err instanceof Error ? err.message : String(err)
+      )
+    } finally {
+      setPhase(null)
+    }
+  }
+
   async function handleSearch() {
     const world = getHomeWorld()
     if (!world) {
@@ -182,14 +207,14 @@ export function SteadyPickPanel({ items, onNavigateToCraft }: Props) {
           const m = analyze(entries.filter((e) => e.hq === (quality === 'HQ')), { now })
           if (!m || m.median < SCREEN.minPrice) continue
           candidates.push({
-            itemId: id, name: nameOf(id), quality, job: recipe.job ?? 0, lvl: recipe.lvl ?? 0,
-            ...costsOf(recipe, mats), m, otherRecipes: count > 1,
+            id, name: nameOf(id), quality, job: recipe.job ?? 0, lvl: recipe.lvl ?? 0,
+            ...costsOf(recipe, mats), m, other: count > 1,
           })
         }
       }
       setResult({
         candidates, recipesTotal: targets.length, screened: screened.length, noCost, noHistory,
-        failed: failed.size, world, scope: getScope().name, at: Date.now(),
+        failed: failed.size, world, scope: getScope().name, at: Date.now(), source: 'live',
       })
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
@@ -203,9 +228,7 @@ export function SteadyPickPanel({ items, onNavigateToCraft }: Props) {
     const rows: Row[] = []
     const rejected: Partial<Record<RejectReason, number>> = {}
     for (const c of result?.candidates ?? []) {
-      const cost = c.quality === 'HQ' && c.lvl > eyeLv ? c.costHQ : c.costNQ
-      const profit = c.m.median * (1 - SALE_TAX) - cost
-      const why = rejectReason(c.m, profit, rules)
+      const { cost, profit, why } = evaluateRow(c, rules, eyeLv)
       if (why) { rejected[why] = (rejected[why] ?? 0) + 1; continue }
       rows.push({ ...c, cost, profit, month: profit * c.m.units })
     }
@@ -239,11 +262,18 @@ export function SteadyPickPanel({ items, onNavigateToCraft }: Props) {
       <div className="card space-y-3">
         <div className="flex flex-wrap items-center gap-3">
           <button
-            onClick={handleSearch}
+            onClick={handleShared}
             disabled={!items || running}
             className="px-4 py-2 rounded font-medium text-sm bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white transition-colors"
           >
-            安定・高利益を探す（{home || 'ホームワールド未設定'}）
+            共有データで見る（{home || 'ホームワールド未設定'}）
+          </button>
+          <button
+            onClick={handleSearch}
+            disabled={!items || running}
+            className="px-3 py-2 rounded text-sm bg-gray-800 hover:bg-gray-700 border border-gray-700 disabled:opacity-50 text-gray-200 transition-colors"
+          >
+            自分で最新を取得（数分）
           </button>
           {phase && (
             <span className="flex items-center gap-2 text-xs text-gray-400">
@@ -257,10 +287,12 @@ export function SteadyPickPanel({ items, onNavigateToCraft }: Props) {
           売れすぎない（日次{SCREEN.minVelocity}〜{SCREEN.maxVelocity}個）</strong>品を、
           <strong className="text-gray-400">直近30日の約定</strong>で判定します。
           売れた日数・買い手の広がり・価格の揃い・直近の崩れを見て、<strong className="text-gray-400">数日に固まった流行や、
-          1人の大量買いに支えられた売れ行きを外します</strong>。売値は約定の中央値、素材は取得範囲（{getScope().name}）の実勢です。
+          1人の大量買いに支えられた売れ行きを外します</strong>。売値は約定の中央値です。
           <br />
-          取引高ランキングは使いません（値段が高く数が少ない品は、流通額順の上位に載らないため）。
-          そのぶん取得が重く、<strong className="text-gray-400">数分かかります</strong>。結果は「探す」まで残ります。
+          <strong className="text-gray-400">共有データ</strong>は毎日1回、全端末に共通の判定結果を置いたものです（すぐ出ます。素材はホームワールドのDCの実勢）。
+          <strong className="text-gray-400">自分で最新を取得</strong>は、この端末で同じ判定を回します（<strong className="text-gray-400">数分かかり</strong>、
+          素材は取得範囲（{getScope().name}）の実勢）。取引高ランキングは使いません（値段が高く数が少ない品は、流通額順の上位に載らないため）。
+          結果は取り直すまで残ります。
         </p>
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-gray-400">
           <NumField label="買い手" unit="人以上" value={rules.minBuyers} onChange={(v) => setRule('minBuyers', v)} />
@@ -289,9 +321,14 @@ export function SteadyPickPanel({ items, onNavigateToCraft }: Props) {
             <span className="text-gray-600 normal-case">
               {'　'}製作品 {result.recipesTotal.toLocaleString()} 件 → 1段目を通過 {result.screened} 件
               ／ 売値: {result.world}（ホームワールド）・素材: {result.scope}
-              ／ 取得 {formatAge(result.at)}
+              ／ {result.source === 'shared' ? '共有データ' : 'この端末で取得'} {formatAge(result.at)}
             </span>
           </p>
+          {result.source === 'shared' && Date.now() - result.at > SNAPSHOT_STALE_SEC * 1000 && (
+            <p className="text-xs text-amber-600/90">
+              共有データが古くなっています（毎日更新のはずが止まっている可能性があります）。「自分で最新を取得」で、この端末から取り直せます。
+            </p>
+          )}
           <p className="text-xs text-gray-600">
             除外（品）: 素材の価格が取れない {result.noCost} ／ 約定履歴が取れない {result.noHistory}
             {'　'}除外（品質別の行）:{' '}
@@ -299,7 +336,8 @@ export function SteadyPickPanel({ items, onNavigateToCraft }: Props) {
           </p>
           {result.failed > 0 && (
             <p className="text-xs text-amber-600/90">
-              {result.failed} 品の価格が取り直しても取得できませんでした。その分は件数に混ざっています。もう一度探すと取れることがあります。
+              {result.failed} 品の価格が取り直しても取得できませんでした。その分は件数に混ざっています。
+              {result.source === 'live' ? 'もう一度探すと取れることがあります。' : '翌日の更新か、「自分で最新を取得」で取れることがあります。'}
             </p>
           )}
 
@@ -329,15 +367,15 @@ export function SteadyPickPanel({ items, onNavigateToCraft }: Props) {
                   <tbody className="divide-y divide-gray-800">
                     {shown.map((r) => (
                       <tr
-                        key={`${r.itemId}-${r.quality}`}
+                        key={`${r.id}-${r.quality}`}
                         className="hover:bg-gray-800/50 cursor-pointer"
-                        onClick={() => onNavigateToCraft?.(r.itemId, r.name)}
+                        onClick={() => onNavigateToCraft?.(r.id, r.name)}
                       >
                         <td className="py-1.5 pr-3 text-gray-200">
                           {r.name}
                           <span className={`ml-1.5 ${r.quality === 'HQ' ? 'badge-hq' : 'badge-nq'}`}>{r.quality}</span>
                           <span className="ml-1.5 text-xs text-gray-500">{JOBS[r.job] ?? r.job} Lv{r.lvl}</span>
-                          {r.otherRecipes && (
+                          {r.other && (
                             <span
                               className="ml-1.5 text-xs text-amber-600/80"
                               title="この完成品には別のレシピ（別の職・別の素材）があります。ここで使ったのは先頭の1件で、クラフト収益タブと同じです"
@@ -373,12 +411,6 @@ export function SteadyPickPanel({ items, onNavigateToCraft }: Props) {
       )}
     </div>
   )
-}
-
-/** NQ 素材 / HQ 素材での原価（1個あたり）。どちらで見るかは匠の早業の入力で後から決める */
-function costsOf(recipe: Recipe, mats: Map<number, UniversalisItem>): { costNQ: number; costHQ: number } {
-  const c = calculateCraftCost(recipe.ingredients, mats, recipe.yields ?? 1)
-  return { costNQ: c.totalNQCost, costHQ: c.totalHQCost }
 }
 
 function NumField(props: {

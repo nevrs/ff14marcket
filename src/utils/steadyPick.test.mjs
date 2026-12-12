@@ -1,6 +1,9 @@
 // 実行: node src/utils/steadyPick.test.mjs
 import assert from 'node:assert/strict'
-import { analyze, rejectReason, costFor, screenQuality, RULES, DAY } from './steadyPick.ts'
+import {
+  analyze, rejectReason, costsOf, evaluateRow, parseSnapshot, screenQuality, RULES, DAY,
+  SNAPSHOT_VERSION,
+} from './steadyPick.ts'
 
 const now = 100 * DAY
 const t = (daysAgo, price, buyerName, quantity = 1) =>
@@ -41,9 +44,48 @@ assert.equal(rejectReason(m, 3000, { ...RULES, minBuyers: 13 }), 'buyers')
 // 原価: レシピLvが閾値以下の HQ は NQ 素材
 const mats = new Map([[1, { averagePrice: 100, averagePriceNQ: 100, averagePriceHQ: 300, minPrice: 90, minPriceNQ: 90, minPriceHQ: 250 }]])
 const rc = (lvl) => ({ lvl, yields: 1, ingredients: [{ id: 1, amount: 2 }] })
-assert.equal(costFor(rc(80), mats, 'HQ', 90), 200, '匠の早業の範囲: NQ 素材')
-assert.equal(costFor(rc(95), mats, 'HQ', 90), 600, '範囲外: HQ 素材')
-assert.equal(costFor(rc(95), mats, 'NQ', 90), 200, 'NQ はいつも NQ 素材')
+assert.deepEqual(costsOf(rc(80), mats), { costNQ: 200, costHQ: 600 }, '素材は NQ / HQ の両方を出す')
+assert.deepEqual(costsOf({ yields: 2, ingredients: [{ id: 1, amount: 2 }] }, mats), { costNQ: 100, costHQ: 300 }, '1回の生産個数で割る')
+const dear = { ...m, median: 5000 } // 売値が高ければ、原価200でも利益の足切り（2000G）を越える
+const row = (lvl, quality) => ({ quality, lvl, costNQ: 200, costHQ: 600, m: dear })
+assert.equal(evaluateRow(row(80, 'HQ'), RULES, 90).cost, 200, '匠の早業の範囲: NQ 素材')
+assert.equal(evaluateRow(row(95, 'HQ'), RULES, 90).cost, 600, '範囲外: HQ 素材')
+assert.equal(evaluateRow(row(95, 'NQ'), RULES, 90).cost, 200, 'NQ はいつも NQ 素材')
+assert.equal(evaluateRow(row(95, 'HQ'), RULES, 100).cost, 200, '上限を上げれば NQ 素材に変わる')
+const ev = evaluateRow(row(80, 'HQ'), RULES, 90)
+assert.equal(ev.profit, 5000 * 0.95 - 200, '利益 = 中央値 ×（1 − 手数料）− 原価')
+assert.equal(ev.why, null)
+assert.equal(evaluateRow({ ...row(80, 'HQ'), costNQ: 4000 }, RULES, 90).why, 'profit', '利益が足りなければ理由が付く')
+
+// 共有データ: 往復でき、形が違えば捨てる
+const good = {
+  v: SNAPSHOT_VERSION, world: 'Ramuh', dc: 'Mana', at: 1_700_000_000,
+  recipes: 11000, screened: 400, noCost: 3, noHistory: 2, failed: 0,
+  rows: [{ id: 5, quality: 'HQ', job: 9, lvl: 80, costNQ: 200, costHQ: 600.5, other: false, m }],
+}
+assert.deepEqual(parseSnapshot(JSON.parse(JSON.stringify(good))), good, '正しい形はそのまま通る')
+assert.equal(parseSnapshot({ ...good, rows: [] }).rows.length, 0, '行が0でも形としては正しい')
+const withDrift = { ...good, rows: [{ ...good.rows[0], m: { ...m, drift: null } }] }
+assert.equal(parseSnapshot(withDrift).rows[0].m.drift, null, 'drift は null を許す')
+const broken = (patch) => () => parseSnapshot({ ...good, ...patch })
+const brokenRow = (patch) => () => parseSnapshot({ ...good, rows: [{ ...good.rows[0], ...patch }] })
+const brokenMetric = (patch) => brokenRow({ m: { ...m, ...patch } })
+assert.throws(() => parseSnapshot(null), /形が想定と違います/)
+assert.throws(() => parseSnapshot('x'), /形が想定と違います/)
+assert.throws(broken({ v: 2 }), /版/, '知らない版は読まない')
+assert.throws(broken({ world: '' }), /world/)
+assert.throws(broken({ at: Number.NaN }), /at/)
+assert.throws(broken({ screened: -1 }), /screened/)
+assert.throws(broken({ rows: {} }), /rows/)
+assert.throws(brokenRow({ quality: 'XX' }), /quality/)
+assert.throws(brokenRow({ id: 1.5 }), /id/)
+assert.throws(brokenRow({ costNQ: Number.NaN }), /cost/)
+assert.throws(brokenRow({ other: 0 }), /other/)
+assert.throws(brokenMetric({ median: 0 }), /median/, '売値が0以下の行は壊れている')
+assert.throws(brokenMetric({ topShare: 1.2 }), /topShare/)
+assert.throws(brokenMetric({ units: undefined }), /units/)
+assert.throws(brokenMetric({ drift: 'x' }), /drift/)
+assert.throws(() => parseSnapshot({ ...good, rows: [good.rows[0], null] }), /rows\[1\]/, '1行でも壊れていれば全体を捨てる')
 
 // 1段目: ホーム階層（world）の値だけ数える
 const item = (o) => ({ avgLevelNQ: 'world', averagePriceNQ: 5000, nqSaleVelocity: 2, ...o })

@@ -6,6 +6,8 @@ FF14 のマーケットボード価格ツール。Universalis API から価格�
 ## 構成
 
 Vite + React 18 + TypeScript + Tailwind + recharts。バックエンドなし、全てブラウザで完結する。
+（例外に見えるもの: 「安定・高利益」の共有データは GitHub Actions が毎日つくった静的ファイルを読むだけで、
+サーバーも DB も無い。下の `steadySnapshot.ts` と DESIGN.md「共有データ」）
 
 - `src/services/universalis.ts` — Universalis API アクセス層。**Universalis を叩くのはここだけ。**
 - `src/services/marketshare.ts` — Saddlebag の marketshare（相場全体の母集団）。
@@ -13,6 +15,8 @@ Vite + React 18 + TypeScript + Tailwind + recharts。バックエンドなし、
   ホームワールド（`ff14_home_world_v1`）もここが持つ。**価格の取得範囲とは別の設定にすること** —
   marketshare はワールド単位でしか受けず DC 名は 400 になるので、
   DC 全体で価格を見ながら母集団は自分のワールドから取る、が普通の使い方になる
+- `src/services/steadySnapshot.ts` — 「安定・高利益」の共有データ（`data` ブランチの JSON）を読む。
+  **Universalis・marketshare 以外で外部を読むのはここだけ。** 形が違えば捨てる（`parseSnapshot`）
 - `src/services/cache.ts` — キャッシュ層（価格＝インメモリ / items・recipes＝sessionStorage）
 - `src/services/itemListStore.ts` — リスト検索の入力の保存。入力欄は localStorage に自動保存し、
   ファイル入出力は構造化 JSON（HQ/NQ の個数を分けて持つ）。検査: `node src/services/itemListStore.test.mjs`
@@ -20,7 +24,8 @@ Vite + React 18 + TypeScript + Tailwind + recharts。バックエンドなし、
   （上の marketshare）のうち製作できる品を、日次利益順に並べる。候補だけ marketshare から取り、
   価格と利益は Universalis から取り直す。罠は `.claude/rules/craft-pick.md`
 - 製作おすすめタブの2つ目のモード「安定・高利益」（`src/components/SteadyPickPanel.tsx` / `src/utils/steadyPick.ts`）—
-  全製作品を、ホームの約定履歴30日（売れた日数・買い手の広がり・価格の揃い）で判定する。罠は `.claude/rules/craft-pick.md`
+  全製作品を、ホームの約定履歴30日（売れた日数・買い手の広がり・価格の揃い）で判定する。毎日 GitHub Actions が
+  回した結果（共有データ）を読むか、端末で自分で取得する。罠は `.claude/rules/craft-pick.md`
 - `src/hooks/*` — データ取得と状態。`src/components/*` — UI。`src/utils/*` — 計算・スコアリング・パース
 - `tools/*.mjs` — アプリ外のバッチ群（通貨・収集品の抽出、craftprofit、craft-pool、craftable-share、
   market-rhythm、world-spread、stable-items、steady-premium）。詳細と罠は `.claude/rules/tools.md`（tools/ を触ると読み込まれる）

@@ -1,7 +1,7 @@
 import type { HistoryEntry, Quality, Recipe, UniversalisItem } from '../types'
 // `.ts` 拡張子は消さないこと（Node から素の ESM として読む検査と tools/steady-premium.mjs のため。
 // 理由は craftPick.ts の先頭と同じ）
-import { buyerStats } from './craftPick.ts'
+import { buyerStats, SALE_TAX } from './craftPick.ts'
 import { calculateCraftCost } from './calculations.ts'
 
 // 「安定して売れ、利益が大きい」製作品の判定（製作おすすめタブの「安定・高利益」と tools/steady-premium.mjs）。
@@ -92,19 +92,115 @@ export function rejectReason(m: SteadyMetrics, profit: number, rules: Rules = RU
   return null
 }
 
+/** NQ 素材 / HQ 素材での原価（1個あたり）。どちらで見るかは `evaluateRow` が匠の早業の入力で後から決める */
+export function costsOf(
+  recipe: Pick<Recipe, 'yields' | 'ingredients'>,
+  mats: Map<number, UniversalisItem>
+): { costNQ: number; costHQ: number } {
+  const c = calculateCraftCost(recipe.ingredients, mats, recipe.yields ?? 1)
+  return { costNQ: c.totalNQCost, costHQ: c.totalHQCost }
+}
+
+/** 判定に要る1行ぶん。画面の取得結果と共有データ（`SteadySnapshot`）の行はこの形 */
+export interface SteadyRow {
+  id: number
+  quality: Quality
+  job: number
+  lvl: number
+  costNQ: number // NQ 素材での原価（1個あたり）
+  costHQ: number // HQ 素材での原価
+  other: boolean // 同じ完成品に別のレシピがある（使ったのは先頭の1件）
+  m: SteadyMetrics
+}
+
 /**
- * 品質ごとの原価。**匠の早業が効くレシピ（レシピLvが自分のレベルより10以上低い）のHQは、
+ * 1行の原価・利益・落とす理由。**匠の早業が効くレシピ（レシピLvが自分のレベルより10以上低い）のHQは、
  * NQ 素材で品質が最大になる**ので NQ 素材で見る。`eyeLv` は「匠の早業が使える最大のレシピLv」
  * （Lv100 のクラフターなら 90）。それより上のレシピの HQ は HQ 素材で見る。
  */
-export function costFor(
-  recipe: Pick<Recipe, 'lvl' | 'yields' | 'ingredients'>,
-  mats: Map<number, UniversalisItem>,
-  quality: Quality,
+export function evaluateRow(
+  r: Pick<SteadyRow, 'quality' | 'lvl' | 'costNQ' | 'costHQ' | 'm'>,
+  rules: Rules,
   eyeLv: number
-): number {
-  const c = calculateCraftCost(recipe.ingredients, mats, recipe.yields ?? 1)
-  return quality === 'HQ' && (recipe.lvl ?? 0) > eyeLv ? c.totalHQCost : c.totalNQCost
+): { cost: number; profit: number; why: RejectReason | null } {
+  const cost = r.quality === 'HQ' && r.lvl > eyeLv ? r.costHQ : r.costNQ
+  const profit = r.m.median * (1 - SALE_TAX) - cost
+  return { cost, profit, why: rejectReason(r.m, profit, rules) }
+}
+
+// ── 共有データ（GitHub Actions が毎日1回つくる。どの端末も同じものを読む）────────────────
+// 約11,000品の約定履歴を端末ごとに取り直すと、Universalis に数分ぶんの負荷が端末の数だけ掛かる。
+// 1段目の足切りから約定履歴の指標までを1か所で済ませ、**判定の前**（`RULES` を掛ける前）の行を配る。
+// 閾値と匠の早業の入力は端末側で効かせるので、画面の操作感は自分で取得したときと同じ。
+
+export const SNAPSHOT_VERSION = 1
+/** これより古い共有データには警告を出す（毎日更新なので、2日を超えたら止まっている） */
+export const SNAPSHOT_STALE_SEC = 3 * DAY
+
+export interface SteadySnapshot {
+  v: typeof SNAPSHOT_VERSION
+  world: string // 売値（約定）を見たホームワールド
+  dc: string // 素材の価格を見たデータセンター
+  at: number // 取得した時刻（秒）
+  recipes: number // ホームの板を調べた製作品
+  screened: number // 1段目を通った品
+  noCost: number // 素材の価格が取れない品
+  noHistory: number // 履歴が取れなかった品
+  failed: number // 取り直しても価格が取れなかった品（ホームの板）
+  rows: SteadyRow[]
+}
+
+const isNum = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x)
+const isCount = (x: unknown): x is number => isNum(x) && x >= 0
+
+/**
+ * 共有データの検証。**形が違えば捨てる**（部分的に読まない）。壊れた値を画面に出すと
+ * 「利益が NaN」のような形で現れ、取得の失敗より気づきにくい。
+ */
+export function parseSnapshot(raw: unknown): SteadySnapshot {
+  const bad = (why: string): never => {
+    throw new Error(`共有データの形が想定と違います（${why}）`)
+  }
+  if (!raw || typeof raw !== 'object') return bad('JSON のオブジェクトではない')
+  const o = raw as Record<string, unknown>
+  if (o.v !== SNAPSHOT_VERSION) return bad(`版 ${String(o.v)}（このアプリは ${SNAPSHOT_VERSION}）`)
+  if (typeof o.world !== 'string' || !o.world) return bad('world')
+  if (typeof o.dc !== 'string' || !o.dc) return bad('dc')
+  if (!isCount(o.at) || o.at <= 0) return bad('at')
+  for (const k of ['recipes', 'screened', 'noCost', 'noHistory', 'failed'] as const) {
+    if (!isCount(o[k])) return bad(k)
+  }
+  if (!Array.isArray(o.rows)) return bad('rows')
+
+  const rows: SteadyRow[] = o.rows.map((x, i): SteadyRow => {
+    const r = (x ?? {}) as Record<string, unknown>
+    const m = (r.m ?? {}) as Record<string, unknown>
+    const at = `rows[${i}]`
+    if (!isNum(r.id) || !Number.isInteger(r.id) || r.id <= 0) return bad(`${at}.id`)
+    if (r.quality !== 'NQ' && r.quality !== 'HQ') return bad(`${at}.quality`)
+    if (!isCount(r.job) || !isCount(r.lvl)) return bad(`${at}.job/lvl`)
+    if (!isCount(r.costNQ) || !isCount(r.costHQ)) return bad(`${at}.cost`)
+    if (typeof r.other !== 'boolean') return bad(`${at}.other`)
+    for (const k of ['units', 'trades', 'p10', 'spread', 'activeDays', 'buyers'] as const) {
+      if (!isCount(m[k])) return bad(`${at}.m.${k}`)
+    }
+    if (!isNum(m.median) || m.median <= 0) return bad(`${at}.m.median`)
+    if (!isNum(m.topShare) || m.topShare < 0 || m.topShare > 1) return bad(`${at}.m.topShare`)
+    if (m.drift !== null && !isNum(m.drift)) return bad(`${at}.m.drift`)
+    return {
+      id: r.id, quality: r.quality, job: r.job, lvl: r.lvl, costNQ: r.costNQ, costHQ: r.costHQ, other: r.other,
+      m: {
+        units: m.units as number, trades: m.trades as number, median: m.median, p10: m.p10 as number,
+        spread: m.spread as number, activeDays: m.activeDays as number, drift: m.drift as number | null,
+        buyers: m.buyers as number, topShare: m.topShare,
+      },
+    }
+  })
+  return {
+    v: SNAPSHOT_VERSION, world: o.world, dc: o.dc, at: o.at,
+    recipes: o.recipes as number, screened: o.screened as number, noCost: o.noCost as number,
+    noHistory: o.noHistory as number, failed: o.failed as number, rows,
+  }
 }
 
 /**

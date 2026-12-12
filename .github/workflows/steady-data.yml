@@ -1,0 +1,79 @@
+# 「安定・高利益」の共有データを毎日つくる。
+#
+# 約11,000品のうち1段目を通った約400品の約定履歴30日を Universalis から取り、判定の前の行を
+# `data` ブランチの steady-<ワールド>.json に置く。アプリ（製作おすすめ → 安定・高利益）が読み、
+# 閾値は端末側で掛ける。全端末が同じ結果を見られ、Universalis への負荷は端末の数に依らず1日1回ぶんで済む。
+#
+# - 取得が欠けた日の出力は公開しない（tools/steady-premium.mjs の checkSnapshot が止め、このジョブは失敗する。
+#   `data` ブランチには前日のファイルが残る）
+# - `data` ブランチは毎回1コミットに作り直す孤立ブランチ（main の履歴にも、リポジトリの大きさにも響かせない）
+# - 正本は DESIGN.md「共有データ」
+name: steady-data
+
+on:
+  schedule:
+    # 04:17 JST（19:17 UTC）。毎正時は混むので、ずらしてある
+    - cron: '17 19 * * *'
+  workflow_dispatch:
+    inputs:
+      worlds:
+        description: '対象ワールド（空白区切り。空なら変数 STEADY_WORLDS、無ければ Ramuh）'
+        required: false
+        default: ''
+
+permissions:
+  contents: write # data ブランチへ push するため
+
+concurrency:
+  group: steady-data
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      WORLDS: ${{ inputs.worlds || vars.STEADY_WORLDS || 'Ramuh' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          # 22.18 以降は TypeScript の型を外して直接読める（tools/ が src/utils/*.ts を import する）
+          node-version: '22'
+
+      - name: ワールド名の検査
+        run: |
+          node --version
+          if ! printf '%s' "$WORLDS" | grep -Eq '^[A-Za-z]+( [A-Za-z]+)*$'; then
+            echo "ワールド名が不正です: $WORLDS" >&2
+            exit 1
+          fi
+
+      - name: 判定を回す（数分〜十数分）
+        run: node tools/steady-premium.mjs --snapshot-dir "$RUNNER_TEMP/out" $WORLDS
+
+      - name: data ブランチへ公開
+        run: |
+          ls -l "$RUNNER_TEMP/out"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          mkdir "$RUNNER_TEMP/pub"
+          cp "$RUNNER_TEMP"/out/steady-*.json "$RUNNER_TEMP/pub/"
+          git checkout --orphan data
+          git rm -rf --quiet .
+          git clean -fdxq
+          cp "$RUNNER_TEMP"/pub/steady-*.json .
+          cat > README.md <<'MD'
+          # data
+
+          自動生成のデータ置き場です（手で編集しません）。`.github/workflows/steady-data.yml` が毎日つくり直し、
+          この1コミットだけを残します。アプリの「製作おすすめ → 安定・高利益 → 共有データ」が読みます。
+          MD
+          # Vercel がこのブランチを毎日ビルドしようとしないように
+          cat > vercel.json <<'JSON'
+          { "git": { "deploymentEnabled": { "data": false } } }
+          JSON
+          git add README.md vercel.json steady-*.json
+          git commit -q -m "steady data $(date -u +%Y-%m-%d)"
+          git push --force origin data
