@@ -54,16 +54,16 @@ export interface MarketshareRow {
 
 export async function fetchMarketshare(world: string): Promise<MarketshareRow[]> {
   const rows = await postMarketshare(world, TIME_PERIOD_HOURS, SORT_BY)
-  if (rows.length === 0) throw new Error('該当が0件でした')
+  if (!rows || rows.length === 0) throw new Error('該当が0件でした')
   return rows as unknown as MarketshareRow[]
 }
 
-/** 1回の問い合わせ。**ワールド名だけ受ける**（DC 名は 400）。0件でも例外にはしない */
+/** 1回の問い合わせ。**ワールド名だけ受ける**（DC 名は 400）。0件でも例外にはしない。`data` が配列でなければ null */
 async function postMarketshare(
   world: string,
   hours: number,
   sortBy: 'marketValue' | 'quantitySold'
-): Promise<Record<string, unknown>[]> {
+): Promise<Record<string, unknown>[] | null> {
   const res = await fetch(ENDPOINT, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -84,8 +84,7 @@ async function postMarketshare(
   // 条件違反は 200 + exception で来る。「0件」と読み違えないよう理由ごと投げる
   if (json?.exception) throw new Error(String(json.exception))
   const rows = json?.data
-  if (!Array.isArray(rows)) throw new Error('想定外の応答でした')
-  return rows
+  return Array.isArray(rows) ? rows : null
 }
 
 /**
@@ -98,7 +97,9 @@ export async function fetchMarketshareStats(world: string, hours: number): Promi
   const out: ShareStat[] = []
   // Saddlebag への礼儀として直列に投げる
   for (const sortBy of ['marketValue', 'quantitySold'] as const) {
-    for (const r of await postMarketshare(world, hours, sortBy)) {
+    const rows = await postMarketshare(world, hours, sortBy)
+    if (!rows) throw new Error('想定外の応答でした')
+    for (const r of rows) {
       const id = Number(r.itemID)
       const units = Number(r.quantitySold)
       const trades = Number(r.purchaseAmount)

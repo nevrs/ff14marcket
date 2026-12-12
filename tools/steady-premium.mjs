@@ -31,6 +31,7 @@ import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { loadRecipes } from './craftable-share.mjs'
+import { HISTORY_ENTRY_CAP } from '../src/utils/history.ts'
 import {
   analyze, evaluateRow, costsOf, parseSnapshot, RULES, SCREEN, DAY, SNAPSHOT_VERSION,
 } from '../src/utils/steadyPick.ts'
@@ -109,7 +110,7 @@ async function fetchHistories(world, ids, days) {
       const batch = todo.slice(i, i + 10)
       try {
         const j = await getJson(
-          `${BASE}/history/${world}/${batch.join(',')}?entriesWithin=${days * DAY}&entriesToReturn=5000`
+          `${BASE}/history/${world}/${batch.join(',')}?entriesWithin=${days * DAY}&entriesToReturn=${HISTORY_ENTRY_CAP}`
         )
         for (const h of batch.length === 1 ? [j] : Object.values(j.items ?? {})) out.set(h.itemID, h.entries ?? [])
       } catch (e) {

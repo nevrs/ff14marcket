@@ -70,6 +70,20 @@ const cappedLong = Array.from({ length: HISTORY_CAP }, (_, i) => e((i / HISTORY_
 const cm = analyzeSurge(cappedLong, { now })
 assert.ok(cm && cm.ratio > 0.8 && cm.ratio < 1.2, `一様に売れていれば倍率は約1: ${cm?.ratio}`)
 
+// 上限は NQ と HQ をまとめて掛かる: 品質で絞ると上限未満に見えても、絞る前の件数で判定する
+//   HQ は直近2日に8件 + 13日前までに普段、NQ は同じ時期に別の品が売れている。合計で上限ちょうど。
+const mixed = [
+  ...Array.from({ length: 2000 }, (_, i) => ({ ...e(2.5 + (i / 2000) * 10.5, 1000, `h${i % 40}`), hq: true })),
+  ...Array.from({ length: 8 }, (_, i) => ({ ...e(0.1 + i * 0.2, 1000, `r${i}`), hq: true })),
+  ...Array.from({ length: HISTORY_CAP - 2008 }, (_, i) => ({ ...e(0.1 + (i / (HISTORY_CAP - 2008)) * 12.9, 500, `n${i % 40}`), hq: false })),
+]
+assert.equal(mixed.length, HISTORY_CAP)
+assert.ok(mixed.filter((x) => x.hq).length < HISTORY_CAP, '品質で絞ると上限未満に見える')
+const mm = analyzeSurge(mixed, { now, quality: 'HQ' })
+// 13日ぶんしか入っていない → 普段の窓は約11日。28日で割ると 2000/28 = 71回/日 ではなく 2000/10.5 = 190回/日
+assert.ok(mm && mm.baseTradesPerDay > 150, `入っている範囲で割る: ${mm?.baseTradesPerDay}`)
+assert.ok(mm.ratio < 1, `普段のほうが多い品は急上昇にならない: ${mm.ratio}`)
+
 // 閾値は渡し直せる
 assert.equal(surgeReject(sm, { ...SURGE, minRatio: 9 }), 'ratio')
 

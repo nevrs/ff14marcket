@@ -3,6 +3,7 @@ import type { HistoryEntry } from '../types'
 import { buyerStats } from './craftPick.ts'
 import { volumeZonePrice } from './calculations.ts'
 import { DAY } from './steadyPick.ts'
+import { HISTORY_ENTRY_CAP } from './history.ts'
 
 // 「急に売れ出した品」を見つける（製作おすすめの3つ目のモード「急上昇」と、その検査）。
 //
@@ -29,8 +30,8 @@ export const SURGE = {
 }
 export type SurgeRules = typeof SURGE
 
-// 履歴 API の `entriesToReturn`。これに達した品は30日ぶんが入りきっていない（古い側が欠ける）
-export const HISTORY_CAP = 5000
+// 履歴 API の `entriesToReturn`（`history.ts`）。これに達した品は30日ぶんが入りきっていない（古い側が欠ける）
+export const HISTORY_CAP = HISTORY_ENTRY_CAP
 const MIN_BASE_DAYS = 3 // 普段の窓がこれより短い品は、普段を測れていないので判定しない
 
 export interface SurgeMetrics {
@@ -54,14 +55,18 @@ export interface SurgeMetrics {
 }
 
 /**
- * 1品質ぶんの約定（`entries`、その品質だけ）を、直近と普段に分けて測る。`now` は秒。
+ * 約定（`entries`）を、直近と普段に分けて測る。`now` は秒。`quality` を渡すと、その品質の約定だけを測る。
+ * **`entries` は品質で絞らずに渡すこと**: 履歴の件数の上限は NQ と HQ をまとめて掛かるので、絞った後の件数では
+ * 「上限で切れた品」を見分けられない（NQ 3,000件 + HQ 2,000件の品は、どちらも上限未満に見えて、13日ぶんしか
+ * 入っていないのに28日で割ってしまう）。
  * 直近の約定が無い、または普段の窓が短すぎる（履歴が上限で切れた品）なら null。
  */
 export function analyzeSurge(
-  entries: HistoryEntry[],
-  { now, recentDays = SURGE.recentDays, windowDays = 30, floorPerDay = SURGE.floorPerDay }:
-    { now: number; recentDays?: number; windowDays?: number; floorPerDay?: number }
+  allEntries: HistoryEntry[],
+  { now, quality, recentDays = SURGE.recentDays, windowDays = 30, floorPerDay = SURGE.floorPerDay }:
+    { now: number; quality?: 'NQ' | 'HQ'; recentDays?: number; windowDays?: number; floorPerDay?: number }
 ): SurgeMetrics | null {
+  const entries = quality ? allEntries.filter((e) => e.hq === (quality === 'HQ')) : allEntries
   const valid = entries.filter((e) => e.pricePerUnit > 0 && e.timestamp >= now - windowDays * DAY)
   const recentFrom = now - recentDays * DAY
   const recent = valid.filter((e) => e.timestamp >= recentFrom)
@@ -70,7 +75,7 @@ export function analyzeSurge(
   // 件数が上限に達した品は、古い側が欠けている。欠けた窓で「普段」を数えると少なく見えて倍率が膨らむので、
   // 実際に入っている範囲だけを普段の窓にする
   let baseFrom = now - windowDays * DAY
-  if (entries.length >= HISTORY_CAP) baseFrom = Math.max(baseFrom, Math.min(...entries.map((e) => e.timestamp)))
+  if (allEntries.length >= HISTORY_CAP) baseFrom = Math.max(baseFrom, Math.min(...allEntries.map((e) => e.timestamp)))
   const baseDays = (recentFrom - baseFrom) / DAY
   if (baseDays < MIN_BASE_DAYS) return null
   const base = valid.filter((e) => e.timestamp >= baseFrom && e.timestamp < recentFrom)

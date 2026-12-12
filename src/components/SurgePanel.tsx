@@ -142,7 +142,7 @@ export function SurgePanel({ items, onNavigateToCraft }: Props) {
         if (!entries) { noHistory++; continue }
         const name = items?.[c.id]?.ja || items?.[c.id]?.en || names.get(c.id) || `ID:${c.id}`
         for (const quality of ['NQ', 'HQ'] as Quality[]) {
-          const m = analyzeSurge(entries.filter((e) => e.hq === (quality === 'HQ')), { now })
+          const m = analyzeSurge(entries, { now, quality })
           if (!m) continue
           rows.push({
             id: c.id, name, quality, m, value: surgeValue(m),
@@ -319,7 +319,7 @@ export function SurgePanel({ items, onNavigateToCraft }: Props) {
                         </td>
                         <td className="py-1.5 pr-3 text-right text-gray-200">{r.m.recentTradesPerDay.toFixed(1)}</td>
                         <td className="py-1.5 pr-3 text-right text-gray-500">{r.m.baseTradesPerDay.toFixed(2)}</td>
-                        <td className="py-1.5 pr-3 text-right text-gray-300">{formatGil(r.m.recentPrice, false)}</td>
+                        <td className="py-1.5 pr-3 text-right text-gray-300">{r.m.recentPrice > 0 ? formatGil(r.m.recentPrice, false) : '—'}</td>
                         <td className={`py-1.5 pr-3 text-right ${moveClass(r.m.priceMove)}`}>
                           {r.m.priceMove === null ? '—' : `×${r.m.priceMove.toFixed(2)}`}
                         </td>

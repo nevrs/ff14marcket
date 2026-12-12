@@ -7,6 +7,7 @@ import type {
 } from '../types'
 import { getCachedPrice, getCachedPrices, setCachedPrice, clearPriceCache, deleteCachedPrices } from './cache'
 import { volumeZonePrice } from '../utils/calculations'
+import { HISTORY_ENTRY_CAP } from '../utils/history'
 import { getHomeWorld } from './marketshare'
 
 const BASE = 'https://universalis.app/api/v2'
@@ -534,7 +535,7 @@ export async function fetchHomeWorldHistories(
       try {
         const res = await fetch(
           `${BASE}/history/${world}/${batch.join(',')}` +
-            `?entriesWithin=${days * 86400}&entriesToReturn=5000`
+            `?entriesWithin=${days * 86400}&entriesToReturn=${HISTORY_ENTRY_CAP}`
         )
         if (!res.ok) continue
         // 応答の形は件数で変わる（1件ならそのもの、複数なら items の下）
