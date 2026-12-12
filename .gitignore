@@ -13,3 +13,6 @@ tools/.cache/
 
 # アプリ外バッチのローカル出力。外部サービス由来のデータを置くので公開しない
 tools/.out/
+
+# tsc の増分ビルド情報
+*.tsbuildinfo

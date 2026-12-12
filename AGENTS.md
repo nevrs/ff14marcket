@@ -16,7 +16,7 @@ Vite + React 18 + TypeScript + Tailwind + recharts。バックエンドなし、
   marketshare はワールド単位でしか受けず DC 名は 400 になるので、
   DC 全体で価格を見ながら母集団は自分のワールドから取る、が普通の使い方になる
 - `src/services/steadySnapshot.ts` — 「安定・高利益」の共有データ（`data` ブランチの JSON）を読む。
-  **Universalis・marketshare 以外で外部を読むのはここだけ。** 形が違えば捨てる（`parseSnapshot`）
+  共有データの置き場（GitHub の `data` ブランチ）を読むのはここだけ。形が違えば捨てる（`parseSnapshot`）
 - `src/services/cache.ts` — キャッシュ層（価格＝インメモリ / items・recipes＝sessionStorage）
 - `src/services/itemListStore.ts` — リスト検索の入力の保存。入力欄は localStorage に自動保存し、
   ファイル入出力は構造化 JSON（HQ/NQ の個数を分けて持つ）。検査: `node src/services/itemListStore.test.mjs`

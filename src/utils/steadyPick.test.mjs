@@ -86,6 +86,8 @@ assert.throws(brokenMetric({ topShare: 1.2 }), /topShare/)
 assert.throws(brokenMetric({ units: undefined }), /units/)
 assert.throws(brokenMetric({ drift: 'x' }), /drift/)
 assert.throws(() => parseSnapshot({ ...good, rows: [good.rows[0], null] }), /rows\[1\]/, '1行でも壊れていれば全体を捨てる')
+assert.throws(() => parseSnapshot({ ...good, rows: [good.rows[0], good.rows[0]] }), /重複/, '同じ品・品質の行は弾く')
+assert.equal(parseSnapshot({ ...good, rows: [good.rows[0], { ...good.rows[0], quality: 'NQ' }] }).rows.length, 2, '品質が違えば別の行')
 
 // 1段目: ホーム階層（world）の値だけ数える
 const item = (o) => ({ avgLevelNQ: 'world', averagePriceNQ: 5000, nqSaleVelocity: 2, ...o })

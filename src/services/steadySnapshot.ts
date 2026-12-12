@@ -1,8 +1,8 @@
 import { parseSnapshot, type SteadySnapshot } from '../utils/steadyPick'
 
 // 「安定・高利益」の共有データ（毎日 GitHub Actions がつくる。tools/steady-premium.mjs と
-// .github/workflows/steady-data.yml）を読む。**Universalis 以外で、静的ファイルを読む唯一の場所**
-// （marketshare.ts は外部 API。ここは API ではなくファイル）。
+// .github/workflows/steady-data.yml）を読む。**この共有データの置き場を読むのはここだけ**
+// （API ではなく静的ファイル。レシピ・アイテム名の JSON を読む hooks/useRecipes.ts・useItems.ts とは別物）。
 //
 // 置き場は `data` ブランチ（毎回1コミットに作り直す孤立ブランチ。main の履歴を太らせない）。
 // raw.githubusercontent.com は CORS を許し、約5分キャッシュされる。jsDelivr にしなかったのは、

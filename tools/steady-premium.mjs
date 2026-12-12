@@ -43,7 +43,7 @@ const UA = 'ff14marcket/0.1 (personal tool)'
 const DATA = 'https://cdn.jsdelivr.net/gh/ffxiv-teamcraft/ffxiv-teamcraft@staging/libs/data/src/lib/json'
 const COSMETIC_MAX_ILVL = 10 // ★ の条件
 
-// 判定（`RULES` / `analyze` / `rejectReason` / `costFor`）は src/utils/steadyPick.ts が正本。
+// 判定（`RULES` / `analyze` / `rejectReason` / `evaluateRow` / `costsOf`）は src/utils/steadyPick.ts が正本。
 // 製作おすすめタブの「安定・高利益」と同じ関数を使う（二重に持つと、画面とこの出力の数字がずれる）
 
 // ── 取得 ─────────────────────────────────────────────────────────────────
@@ -223,7 +223,8 @@ export async function collect(world, opt = {}, log = console.error) {
 // ── 共有データの検査 ─────────────────────────────────────────────────────
 
 // 取得が欠けた日（Universalis の不調など）の出力で、前日の良いデータを上書きしないための足切り。
-// 実測 2026-12-12 / Ramuh: 製作品 11,342 → 1段目 393 → 約600行。2割を下回れば取得が壊れている
+// 実測 2026-12-12 / Ramuh: 製作品 11,342 → 1段目 338 → 427行（別の日の画面取得では1段目 393）。
+// 足切りは実測の約3割（1段目）・約1割（行）で、市場の日ごとの変動では越えず、取得が壊れた日は確実に越える
 export const GUARD = {
   minScreened: 100, // 1段目を通った品
   minRows: 50, // 判定前の行（品質別）

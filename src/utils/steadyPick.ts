@@ -134,7 +134,7 @@ export function evaluateRow(
 // 閾値と匠の早業の入力は端末側で効かせるので、画面の操作感は自分で取得したときと同じ。
 
 export const SNAPSHOT_VERSION = 1
-/** これより古い共有データには警告を出す（毎日更新なので、2日を超えたら止まっている） */
+/** これより古い共有データには警告を出す（毎日更新なので、3日を超えたら止まっている） */
 export const SNAPSHOT_STALE_SEC = 3 * DAY
 
 export interface SteadySnapshot {
@@ -146,7 +146,7 @@ export interface SteadySnapshot {
   screened: number // 1段目を通った品
   noCost: number // 素材の価格が取れない品
   noHistory: number // 履歴が取れなかった品
-  failed: number // 取り直しても価格が取れなかった品（ホームの板）
+  failed: number // 取り直しても価格が取れなかった品（ホームの板 + 素材）
   rows: SteadyRow[]
 }
 
@@ -172,6 +172,7 @@ export function parseSnapshot(raw: unknown): SteadySnapshot {
   }
   if (!Array.isArray(o.rows)) return bad('rows')
 
+  const seen = new Set<string>()
   const rows: SteadyRow[] = o.rows.map((x, i): SteadyRow => {
     const r = (x ?? {}) as Record<string, unknown>
     const m = (r.m ?? {}) as Record<string, unknown>
@@ -181,6 +182,9 @@ export function parseSnapshot(raw: unknown): SteadySnapshot {
     if (!isCount(r.job) || !isCount(r.lvl)) return bad(`${at}.job/lvl`)
     if (!isCount(r.costNQ) || !isCount(r.costHQ)) return bad(`${at}.cost`)
     if (typeof r.other !== 'boolean') return bad(`${at}.other`)
+    // 同じ品・同じ品質の行が2つあると、画面の行の key が重なる
+    if (seen.has(`${r.id}-${r.quality}`)) return bad(`${at} が重複（${r.id} ${r.quality}）`)
+    seen.add(`${r.id}-${r.quality}`)
     for (const k of ['units', 'trades', 'p10', 'spread', 'activeDays', 'buyers'] as const) {
       if (!isCount(m[k])) return bad(`${at}.m.${k}`)
     }
