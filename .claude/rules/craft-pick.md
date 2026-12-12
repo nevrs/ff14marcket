@@ -10,6 +10,9 @@ paths:
   - "src/utils/steadyPick.ts"
   - "src/utils/steadyPick.test.mjs"
   - "src/services/steadySnapshot.ts"
+  - "src/components/SurgePanel.tsx"
+  - "src/utils/surge.ts"
+  - "src/utils/surge.test.mjs"
   - ".github/workflows/steady-data.yml"
 ---
 
@@ -67,6 +70,12 @@ paths:
   素材の価格はホームワールドの DC のもので、画面の取得範囲の設定は効かない。書き出す側は `checkSnapshot` で欠けた日を止める
   （前日のファイルを残す）。形を変えるときは `SNAPSHOT_VERSION` を上げる（古い版の端末は読まずに「形が違う」と出す）。
   経緯は DESIGN.md「共有データ」
+- **「急上昇」モード（`SurgePanel.tsx` / `utils/surge.ts`）は短期の動きを拾う道具で、おすすめではない。** 「安定・高利益」の逆側
+  （あちらは数日に固まった流行を外す）。混ぜないこと。母集団は全アイテム（marketshare の24時間と7日で候補を最大60品に絞り、
+  ホームの約定履歴30日で測り直す）。**倍率も並びも取引回数で数える**（個数だと、少数の買い手が数百個ずつ買う消耗品が首位に来る）。
+  marketshare の数字は候補を選ぶだけで、画面には出さない。履歴が上限（5,000件）で切れた品は、入っている範囲だけを「普段」にする。
+  閾値は平常日1回の実測で置いたもので、パッチ直後は未観測（DESIGN.md「急上昇」に、直すときの手順がある）。
+  ボタンで取りに行く（自動取得しない）。検査: `node src/utils/surge.test.mjs`
 - **「自分の儲け/日」は仮定込みの目安。** 手数料5%（`SALE_TAX`）を引き、販売数に取り分（画面で入力、
   初期値10%）を掛ける。取り分は実測ではない。既定の並びはこの列（取り分は全行同じなので、日次利益順との
   差は手数料ぶんだけ）。

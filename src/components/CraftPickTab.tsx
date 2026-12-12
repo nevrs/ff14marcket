@@ -9,6 +9,7 @@ import { ageHours, formatAge, freshnessClass, oldestUpload, STALE_HOURS } from '
 import { Spinner } from './Spinner'
 import { HelpMark } from './HelpMark'
 import { SteadyPickPanel } from './SteadyPickPanel'
+import { SurgePanel } from './SurgePanel'
 
 // 「取引高が高く、製作益の高いアイテム」を探す。
 //
@@ -143,7 +144,7 @@ export function CraftPickTab({ items, onNavigateToCraft }: Props) {
   const [result, setResult] = useState<Result | null>(null)
   const [sortKey, setSortKey] = useState<SortKey>('own')
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc')
-  const [mode, setMode] = useState<'ranking' | 'steady'>('ranking')
+  const [mode, setMode] = useState<'ranking' | 'steady' | 'surge'>('ranking')
   const [showAll, setShowAll] = useState(false)
   const [filter, setFilter] = useState<PickFilter>(DEFAULT_FILTER)
   const [share, setShare] = useState(DEFAULT_SHARE)
@@ -267,9 +268,13 @@ export function CraftPickTab({ items, onNavigateToCraft }: Props) {
 
   return (
     <div className="space-y-4">
-      {/* どちらも取得は「探す」ボタン。切り替えても結果は消えない（両方を常時マウントして隠す） */}
-      <div className="flex gap-0.5 bg-gray-800 rounded-lg p-0.5 w-fit">
-        {([['ranking', '売れ行き順（取引高ランキング）'], ['steady', '安定・高利益（全製作品・30日）']] as const).map(
+      {/* どれも取得はボタン。切り替えても結果は消えない（全部を常時マウントして隠す） */}
+      <div className="flex flex-wrap gap-0.5 bg-gray-800 rounded-lg p-0.5 w-fit max-w-full">
+        {([
+          ['ranking', '売れ行き順（取引高ランキング）'],
+          ['steady', '安定・高利益（全製作品・30日）'],
+          ['surge', '急上昇（直近2日・全品）'],
+        ] as const).map(
           ([id, label]) => (
             <button
               key={id}
@@ -285,6 +290,9 @@ export function CraftPickTab({ items, onNavigateToCraft }: Props) {
       </div>
       <div className={mode === 'steady' ? '' : 'hidden'}>
         <SteadyPickPanel items={items} onNavigateToCraft={onNavigateToCraft} />
+      </div>
+      <div className={mode === 'surge' ? '' : 'hidden'}>
+        <SurgePanel items={items} onNavigateToCraft={onNavigateToCraft} />
       </div>
       <div className={`space-y-4 ${mode === 'ranking' ? '' : 'hidden'}`}>
       <div className="card space-y-3">

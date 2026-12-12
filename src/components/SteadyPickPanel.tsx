@@ -15,6 +15,7 @@ import { formatGil } from '../utils/calculations'
 import { formatAge } from '../utils/freshness'
 import { Spinner } from './Spinner'
 import { HelpMark } from './HelpMark'
+import { NumField } from './NumField'
 
 // 「安定して売れ、利益が大きい」製作品を探す。**日次の売れ行き順（製作おすすめ）とは母集団も物差しも別。**
 //
@@ -410,27 +411,5 @@ export function SteadyPickPanel({ items, onNavigateToCraft }: Props) {
         </div>
       )}
     </div>
-  )
-}
-
-function NumField(props: {
-  label: string
-  unit: string
-  value: number
-  onChange: (v: number) => void
-  width?: string
-}) {
-  return (
-    <label className="flex items-center gap-1.5">
-      {props.label}
-      <input
-        type="number"
-        min={0}
-        value={props.value}
-        onChange={(e) => props.onChange(Number(e.target.value))}
-        className={`${props.width ?? 'w-16'} bg-gray-900 border border-gray-700 rounded px-1.5 py-0.5 text-right text-gray-200`}
-      />
-      {props.unit}
-    </label>
   )
 }

@@ -1,5 +1,6 @@
 import type { ItemsMap } from '../types'
 import type { ItemEntry } from '../utils/parseItemList'
+import type { ShareStat } from '../utils/surge'
 
 // Saddlebag Exchange の marketshare（「今どれが動いているか」の全アイテム横断ランキング）。
 // **Universalis 以外の外部 API を叩くのはこのファイルだけ。**
@@ -52,16 +53,27 @@ export interface MarketshareRow {
 // 200 で `{"exception": "..."}` が返る（`fetchMarketshare` の「該当が0件」に化ける）
 
 export async function fetchMarketshare(world: string): Promise<MarketshareRow[]> {
+  const rows = await postMarketshare(world, TIME_PERIOD_HOURS, SORT_BY)
+  if (rows.length === 0) throw new Error('該当が0件でした')
+  return rows as unknown as MarketshareRow[]
+}
+
+/** 1回の問い合わせ。**ワールド名だけ受ける**（DC 名は 400）。0件でも例外にはしない */
+async function postMarketshare(
+  world: string,
+  hours: number,
+  sortBy: 'marketValue' | 'quantitySold'
+): Promise<Record<string, unknown>[]> {
   const res = await fetch(ENDPOINT, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       server: world,
-      time_period: TIME_PERIOD_HOURS,
+      time_period: hours,
       sales_amount: MIN_SALES,
       average_price: MIN_AVG_PRICE,
       filters: [0], // 0 = 全カテゴリ
-      sort_by: SORT_BY,
+      sort_by: sortBy,
     }),
   })
   if (!res.ok) {
@@ -72,8 +84,30 @@ export async function fetchMarketshare(world: string): Promise<MarketshareRow[]>
   // 条件違反は 200 + exception で来る。「0件」と読み違えないよう理由ごと投げる
   if (json?.exception) throw new Error(String(json.exception))
   const rows = json?.data
-  if (!Array.isArray(rows) || rows.length === 0) throw new Error('該当が0件でした')
+  if (!Array.isArray(rows)) throw new Error('想定外の応答でした')
   return rows
+}
+
+/**
+ * 「急上昇」の1段目に使う、期間ごとの販売の一覧（`utils/surge.ts` の `surgeCandidates`）。
+ * **何を見るかを選ぶためだけに使う**。ここで得た数字は画面に出さない（出す数字は Universalis の約定履歴から出し直す）。
+ * 期間は1〜168時間。1回に約200件が上限なので、流通額順と販売数順の2つを取って重ねる
+ * （流通額順だけだと値段の低い大量販売品が、販売数順だけだと高額品が落ちる）。
+ */
+export async function fetchMarketshareStats(world: string, hours: number): Promise<ShareStat[]> {
+  const out: ShareStat[] = []
+  // Saddlebag への礼儀として直列に投げる
+  for (const sortBy of ['marketValue', 'quantitySold'] as const) {
+    for (const r of await postMarketshare(world, hours, sortBy)) {
+      const id = Number(r.itemID)
+      const units = Number(r.quantitySold)
+      const trades = Number(r.purchaseAmount)
+      const value = Number(r.marketValue)
+      if (![id, units, trades, value].every(Number.isFinite)) continue
+      out.push({ id, units, trades, value, name: typeof r.name === 'string' ? r.name : undefined })
+    }
+  }
+  return out
 }
 
 /** 応答をアイテム ID の並びにする。順位（流通額順）を保ち、重複は落とす */

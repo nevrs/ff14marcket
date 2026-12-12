@@ -11,7 +11,8 @@ Vite + React 18 + TypeScript + Tailwind + recharts。バックエンドなし、
 
 - `src/services/universalis.ts` — Universalis API アクセス層。**Universalis を叩くのはここだけ。**
 - `src/services/marketshare.ts` — Saddlebag の marketshare（相場全体の母集団）。
-  **Universalis 以外の外部 API を叩くのはここだけ。** リスト検索の「取引高から取り込む」が使う。
+  **Universalis 以外の外部 API を叩くのはここだけ。** リスト検索の「取引高から取り込む」と、急上昇の候補選び
+  （`fetchMarketshareStats`。期間は24時間と7日）が使う。
   ホームワールド（`ff14_home_world_v1`）もここが持つ。**価格の取得範囲とは別の設定にすること** —
   marketshare はワールド単位でしか受けず DC 名は 400 になるので、
   DC 全体で価格を見ながら母集団は自分のワールドから取る、が普通の使い方になる
@@ -26,6 +27,9 @@ Vite + React 18 + TypeScript + Tailwind + recharts。バックエンドなし、
 - 製作おすすめタブの2つ目のモード「安定・高利益」（`src/components/SteadyPickPanel.tsx` / `src/utils/steadyPick.ts`）—
   全製作品を、ホームの約定履歴30日（売れた日数・買い手の広がり・価格の揃い）で判定する。毎日 GitHub Actions が
   回した結果（共有データ）を読むか、端末で自分で取得する。罠は `.claude/rules/craft-pick.md`
+- 製作おすすめタブの3つ目のモード「急上昇」（`src/components/SurgePanel.tsx` / `src/utils/surge.ts`）— 直近2日の取引が普段より
+  急に増えた品を、任意の時点で探す（パッチ直後の新アイテム・価格の動き用）。**撤去したスキャンタブの復活ではない**
+  （母集団は実際の販売数で選ぶ marketshare）。短期の動きでおすすめではない。DESIGN.md「急上昇」
 - `src/hooks/*` — データ取得と状態。`src/components/*` — UI。`src/utils/*` — 計算・スコアリング・パース
 - `tools/*.mjs` — アプリ外のバッチ群（通貨・収集品の抽出、craftprofit、craft-pool、craftable-share、
   market-rhythm、world-spread、stable-items、steady-premium）。詳細と罠は `.claude/rules/tools.md`（tools/ を触ると読み込まれる）
